@@ -14,6 +14,10 @@ on:
         description: "all, which a release needs, or one part of the Windows test, such as busy"
         default: all
         required: true
+      version:
+        description: The version of that commit, only to show it
+        default: ""
+        required: false
 permissions:
   contents: read
 env:
