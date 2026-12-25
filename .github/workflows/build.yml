@@ -20,6 +20,7 @@ env:
   RUST_BACKTRACE: 0
 jobs:
   test:
+    name: Unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -32,10 +33,12 @@ jobs:
       - run: cargo test --locked --message-format short
 
   build:
+    name: Build the program
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       parts: ${{ steps.parts.outputs.parts }}
+      names: ${{ steps.parts.outputs.names }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,6 +52,9 @@ jobs:
         run: |
           parts=$(tools/windows_parts.sh "$PART")
           echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
+          # An older commit has no names, and then the parts show as they are.
+          names=$(tools/windows_parts.sh names 2> /dev/null) || names={}
+          echo "names=$names" >> "$GITHUB_OUTPUT"
       # Only the 64-bit C compiler, which is what the program is linked with. All of mingw-w64
       # is 278 MB and takes half a minute.
       - run: |
@@ -71,7 +77,8 @@ jobs:
           path: try
           retention-days: 1
 
-  update-on-windows:
+  windows:
+    name: ${{ fromJSON(needs.build.outputs.names)[matrix.part] || matrix.part }}
     needs: build
     runs-on: windows-latest
     timeout-minutes: 10
