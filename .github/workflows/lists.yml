@@ -1,0 +1,137 @@
+# Makes a fresh build list for Poro Prophet every day, tests it, signs it with the key for lists and sends it to the
+# update page. LIST_KEY is that key. It cannot sign programs, and the release key is not here.
+# The code comes from a private repository with a key that can only read it. Everybody can read the logs here, so nothing
+# may print code: the compiler's messages stay short, and what Python shows of its own lines after an error is left out.
+# GitHub can leave out a scheduled run, as on 25 December 2026, so there are three a day. The later ones do nothing when
+# the list of that day is there. A failed run sends an email.
+name: Daily build list
+on:
+  schedule:
+    - cron: "23 4,10,16 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  ONLINE: https://poro-prophet.pages.dev/lists/latest.txt
+  RUST_BACKTRACE: 0
+jobs:
+  look:
+    name: Is today's list there?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.look.outputs.needed }}
+    steps:
+      - id: look
+        run: |
+          made=$(curl -fsS "$ONLINE" | sed -n '1s/.* made //p') || true
+          echo "online: $made"
+          if [ "$made" = "$(date -u +%Y%m%d)" ]; then echo needed=no; else echo needed=yes; fi >> "$GITHUB_OUTPUT"
+
+  make:
+    name: Make and test the list
+    needs: look
+    if: needs.look.outputs.needed == 'yes' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        # With pipefail, so that a check that fails also stops the run when its output goes through sed or tee.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: denjai/poro-prophet
+          ref: main
+          ssh-key: ${{ secrets.CODE_KEY }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: nicothomas02/deeparam
+          path: deeparam
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /data/cn/builds/
+            /data/cn/augment_perf/
+            /data/estimates/skill_orders.json
+            /data/aramhex/patches/*/augments.json
+            /data/aramhex/patches/*/heroes.json
+            /data/aramhex/patches/*/spells.json
+      - name: Make the list
+        run: |
+          curl -fsS "$ONLINE" | sed '/^signature /d' > in_use.txt || cp assets/builds.txt in_use.txt
+          python3 -I tools/make_builds.py deeparam/data assets/builds.txt 2>&1 | sed '/^    /d'
+      - name: Test the program with it
+        run: cargo test --locked --message-format short
+      - name: Compare it with the list in use
+        run: python3 -I tools/check_list.py in_use.txt assets/builds.txt 2>&1 | sed '/^    /d' | tee -a "$GITHUB_STEP_SUMMARY"
+      # The letters have to follow from the statistics, and AramHex's own count has to agree.
+      - name: Check the tiers
+        run: python3 -I tools/check_tiers.py deeparam/data assets/builds.txt 2>&1 | sed '/^    /d' | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: builds
+          path: assets/builds.txt
+          retention-days: 14
+
+  # Apart from the job above, so that nothing that reads the statistics gets near the key.
+  publish:
+    name: Sign and publish the list
+    needs: make
+    if: github.ref == 'refs/heads/main' && vars.PUBLISH_LISTS == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: denjai/poro-prophet
+          ref: main
+          ssh-key: ${{ secrets.CODE_KEY }}
+          persist-credentials: false
+          sparse-checkout: tools
+      - uses: actions/download-artifact@v8
+        with:
+          name: builds
+          path: list
+      - name: Sign it and send it
+        env:
+          LIST_KEY: ${{ secrets.LIST_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$LIST_KEY" > "$RUNNER_TEMP/key.pem"
+          signature=$(tools/signature.sh list/builds.txt "$RUNNER_TEMP/key.pem")
+          rm "$RUNNER_TEMP/key.pem"
+          { cat list/builds.txt; echo "$signature"; } > signed.txt
+          curl --fail-with-body -sS -X PUT --data-binary @signed.txt "$ONLINE"
+
+  # Whatever went wrong above, this fails when players have had no new list for more than two days, or one that the
+  # program cannot read. GitHub also stops the schedule of a public repository after 60 days without a push, and does
+  # not count these runs, so this fails once a day from the 50th day on.
+  watch:
+    name: Is the list online fresh?
+    needs: [look, make, publish]
+    if: always() && vars.PUBLISH_LISTS == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          curl -fsS --retry 3 "$ONLINE" > list.txt
+          made=$(sed -n '1s/.* made //p' list.txt)
+          echo "online: $made"
+          if [ "${made:-0}" -lt "$(date -u -d '2 days ago' +%Y%m%d)" ]; then
+            echo "::error::The list online is from $made, more than two days old."; exit 1
+          fi
+          if ! sed -n 3p list.txt | grep -q '^general '; then
+            echo "::error::The program cannot read the list online."; exit 1
+          fi
+      - if: needs.look.outputs.needed == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pushed=$(gh api "repos/$GITHUB_REPOSITORY" --jq .pushed_at)
+          echo "last push: $pushed"
+          if [ "$(date -d "$pushed" +%s)" -lt "$(date -d '50 days ago' +%s)" ]; then
+            echo "::error::GitHub stops the daily list 60 days after the last push here. Any small commit prevents that."
+            exit 1
+          fi
