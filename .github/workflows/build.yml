@@ -3,7 +3,8 @@
 # nothing may print code: the compiler's messages stay short, and the scripts are in the private repository.
 # The release key is not here. A release is signed on the owner's PC.
 name: build
-run-name: ${{ inputs.part == 'all' && 'All parts' || format('Only {0}', inputs.part) }} of ${{ inputs.commit }}
+# tools/publish.sh in the private repository knows a passed run by this title, so change both together.
+run-name: ${{ inputs.part == 'all' && 'Full test' || format('Only {0}', inputs.part) }}${{ inputs.version && format(' of {0}', inputs.version) || '' }}, commit ${{ inputs.commit }}
 on:
   workflow_dispatch:
     inputs:
