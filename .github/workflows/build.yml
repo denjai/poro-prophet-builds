@@ -1,0 +1,108 @@
+# Tests and builds Poro Prophet, then lets it update itself on a real Windows. It starts only when the owner asks.
+# The code comes from a private repository with a key that can only read it. Everybody can read the logs here, so
+# nothing may print code: the compiler's messages stay short, and the scripts are in the private repository.
+# The release key is not here. A release is signed on the owner's PC.
+name: build
+run-name: ${{ inputs.part == 'all' && 'All parts' || format('Only {0}', inputs.part) }} of ${{ inputs.commit }}
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The whole number of the commit
+        required: true
+      part:
+        description: "all, which a release needs, or one part of the Windows test, such as busy"
+        default: all
+        required: true
+permissions:
+  contents: read
+env:
+  RUST_BACKTRACE: 0
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: denjai/poro-prophet
+          ref: ${{ inputs.commit }}
+          ssh-key: ${{ secrets.CODE_KEY }}
+          persist-credentials: false
+      - run: cargo test --locked --message-format short
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: denjai/poro-prophet
+          ref: ${{ inputs.commit }}
+          ssh-key: ${{ secrets.CODE_KEY }}
+          persist-credentials: false
+      - id: parts
+        env:
+          PART: ${{ inputs.part }}
+        run: |
+          parts=$(tools/windows_parts.sh "$PART")
+          echo "parts=$parts" | tee -a "$GITHUB_OUTPUT"
+      # Only the 64-bit C compiler, which is what the program is linked with. All of mingw-w64
+      # is 278 MB and takes half a minute.
+      - run: |
+          rustup target add x86_64-pc-windows-gnu &
+          rust=$!
+          echo "man-db man-db/auto-update boolean false" | sudo debconf-set-selections
+          install="sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32 zip"
+          $install || { sudo apt-get update; $install; }
+          wait $rust
+      - run: tools/package.sh site
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: site
+          retention-days: 14
+      - run: tools/make_try.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: try
+          path: try
+          retention-days: 1
+
+  update-on-windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    # A machine for each part, because only one copy of the program runs on each.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.build.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: denjai/poro-prophet
+          ref: ${{ inputs.commit }}
+          ssh-key: ${{ secrets.CODE_KEY }}
+          persist-credentials: false
+          path: code
+          sparse-checkout: tools
+      - uses: actions/download-artifact@v8
+        with:
+          name: try
+          path: try
+      - shell: pwsh
+        env:
+          PART: ${{ matrix.part }}
+        # Only the message of an error, because PowerShell would also show the line it comes from.
+        run: |
+          Copy-Item code/tools/fake_*.py try
+          try { ./code/tools/windows_test.ps1 } catch { Write-Host "::error::$_"; exit 1 }
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures-${{ matrix.part }}
+          path: pictures
+          retention-days: 14
