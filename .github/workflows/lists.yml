@@ -64,7 +64,7 @@ jobs:
       - name: Make the list
         run: |
           curl -fsS "$ONLINE" | sed '/^signature /d' > in_use.txt || cp assets/builds.txt in_use.txt
-          python3 -I tools/make_builds.py deeparam/data assets/builds.txt choice 2>&1 | sed '/^    /d'
+          python3 -I tools/make_builds.py deeparam/data assets/builds.txt items 2>&1 | sed '/^    /d'
       - name: Test the program with it
         run: cargo test --locked --message-format short
       - name: Compare it with the list in use
