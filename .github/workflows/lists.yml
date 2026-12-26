@@ -56,6 +56,7 @@ jobs:
             /data/cn/augment_perf/
             /data/cn/augment_items/
             /data/estimates/skill_orders.json
+            /data/estimates/item_slots.json
             /data/aramhex/patches/*/augments.json
             /data/aramhex/patches/*/heroes.json
             /data/aramhex/patches/*/spells.json
