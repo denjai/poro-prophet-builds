@@ -138,3 +138,20 @@ jobs:
             echo "::error::GitHub stops the daily list 60 days after the last push here. Any small commit prevents that."
             exit 1
           fi
+
+  clean:
+    name: Delete runs older than a day
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/runs"
+          before=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh api "$runs?status=completed&created=%3C$before&per_page=100" --jq '.workflow_runs[].id' > old.txt
+          while read -r id; do gh api -X DELETE "$runs/$id" < /dev/null; done < old.txt
+          echo "deleted: $(wc -l < old.txt) runs from before $before"
