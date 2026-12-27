@@ -9,8 +9,14 @@ on:
   schedule:
     - cron: "23 4,10,16 * * *"
   workflow_dispatch:
+    inputs:
+      send:
+        description: Send the list to the players
+        type: boolean
+        default: false
 permissions:
   contents: read
+concurrency: ${{ (github.event_name == 'schedule' || inputs.send) && 'send' || github.run_id }}
 env:
   ONLINE: https://poro-prophet.pages.dev/lists/latest.txt
   RUST_BACKTRACE: 0
@@ -26,6 +32,7 @@ jobs:
         run: |
           made=$(curl -fsS "$ONLINE" | sed -n '1s/.* made //p') || true
           echo "online: $made"
+          [ ${#made} != 10 ] || made=20${made%????}
           if [ "$made" = "$(date -u +%Y%m%d)" ]; then echo needed=no; else echo needed=yes; fi >> "$GITHUB_OUTPUT"
 
   make:
@@ -82,7 +89,7 @@ jobs:
   publish:
     name: Sign and publish the list
     needs: make
-    if: github.ref == 'refs/heads/main' && vars.PUBLISH_LISTS == 'yes'
+    if: github.ref == 'refs/heads/main' && vars.PUBLISH_LISTS == 'yes' && (github.event_name == 'schedule' || inputs.send)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -106,7 +113,8 @@ jobs:
           signature=$(tools/signature.sh list/builds.txt "$RUNNER_TEMP/key.pem")
           rm "$RUNNER_TEMP/key.pem"
           { cat list/builds.txt; echo "$signature"; } > signed.txt
-          curl --fail-with-body -sS -X PUT --data-binary @signed.txt "$ONLINE"
+          curl --fail-with-body -sS -X PUT --data-binary @signed.txt "$ONLINE" | tee answer.txt
+          grep -qx Stored answer.txt
 
   # Whatever went wrong above, this fails when players have had no new list for more than two days, or one that the
   # program cannot read. GitHub also stops the schedule of a public repository after 60 days without a push, and does
@@ -122,6 +130,7 @@ jobs:
           curl -fsS --retry 3 "$ONLINE" > list.txt
           made=$(sed -n '1s/.* made //p' list.txt)
           echo "online: $made"
+          [ ${#made} != 10 ] || made=20${made%????}
           if [ "${made:-0}" -lt "$(date -u -d '2 days ago' +%Y%m%d)" ]; then
             echo "::error::The list online is from $made, more than two days old."; exit 1
           fi
